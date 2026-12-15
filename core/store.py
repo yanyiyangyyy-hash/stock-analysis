@@ -97,7 +97,7 @@ CREATE TABLE IF NOT EXISTS screen_runs(
 def connect(db=None):
     db = Path(db) if db else DB_PATH
     db.parent.mkdir(parents=True, exist_ok=True)
-    conn = sqlite3.connect(str(db))
+    conn = sqlite3.connect(str(db), check_same_thread=False)
     conn.executescript(_SCHEMA)
     # 轻量迁移：旧库补 v2.0 新增列
     cols = [r[1] for r in conn.execute("PRAGMA table_info(ledger)").fetchall()]
