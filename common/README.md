@@ -51,4 +51,4 @@ http.breaker_state()   # 各 (主机,路径) 熔断状态
 ## 维护
 
 - 新增联网功能统一走本层；不要用裸 `urllib`。
-- 修改退避/熔断参数后请跑 `python3 tests/test_v2.py`（离线测试）。
+- 修改退避/熔断参数后请跑 `python3 tests/run_all.py`（统一离线测试入口，不访问网络）。
