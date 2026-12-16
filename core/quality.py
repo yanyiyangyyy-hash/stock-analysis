@@ -5,11 +5,13 @@ import time
 
 
 def stamp(facts, basis="close", source="eastmoney+tencent"):
-    """在 facts['meta'] 上打口径标记。"""
+    """在 facts['meta'] 与 facts['stamp'] 上打口径标记（前者供 facts.json，后者供报告抬头）。"""
+    ts = time.strftime("%Y-%m-%d %H:%M:%S")
     m = facts.setdefault("meta", {})
-    m["asof"] = time.strftime("%Y-%m-%d %H:%M:%S")
+    m["asof"] = ts
     m["basis"] = basis
     m["source"] = source
+    facts["stamp"] = {"asof": ts, "basis": basis, "source": source}
     return facts
 
 
