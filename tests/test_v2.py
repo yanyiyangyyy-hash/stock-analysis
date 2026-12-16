@@ -10,6 +10,7 @@ import time
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+from tests import _bootstrap  # noqa: E402,F401
 
 from core import calibrate, events, quality, screen, store  # noqa: E402
 
