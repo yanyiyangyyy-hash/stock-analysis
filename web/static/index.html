@@ -1,0 +1,237 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light">
+  <title>投研分析台 v2.0 · 本地研究界面</title>
+  <link rel="stylesheet" href="/static/style.css">
+</head>
+<body>
+<div class="app">
+  <header class="topbar">
+    <div class="brand">
+      <div class="brand-mark">研</div>
+      <div>
+        <h1>投研分析台 <span class="accent">v2.0</span></h1>
+        <p>阶段 7 · 本地可视化研究台</p>
+      </div>
+    </div>
+    <div class="topbar-right">
+      <span class="tag">本机访问</span>
+      <span id="health" class="pill pill-wait">连接中…</span>
+    </div>
+  </header>
+
+  <div class="layout">
+    <aside class="sidebar">
+      <nav id="nav" aria-label="功能导航">
+        <button type="button" data-view="overview" class="nav-item active"><span class="nav-ico">◈</span>市场总览</button>
+        <button type="button" data-view="search" class="nav-item"><span class="nav-ico">⌕</span>股票搜索</button>
+        <button type="button" data-view="analysis" class="nav-item"><span class="nav-ico">◉</span>个股分析</button>
+        <button type="button" data-view="indicators" class="nav-item"><span class="nav-ico">〽</span>技术指标图</button>
+        <button type="button" data-view="factors" class="nav-item"><span class="nav-ico">▦</span>多因子评分</button>
+        <button type="button" data-view="regime" class="nav-item"><span class="nav-ico">◎</span>市场环境</button>
+        <button type="button" data-view="watchlist" class="nav-item"><span class="nav-ico">★</span>自选股</button>
+        <button type="button" data-view="portfolio" class="nav-item"><span class="nav-ico">▥</span>持仓分析</button>
+        <button type="button" data-view="backtest" class="nav-item"><span class="nav-ico">↗</span>策略回测</button>
+        <button type="button" data-view="reports" class="nav-item"><span class="nav-ico">▤</span>历史报告</button>
+      </nav>
+      <div class="sidebar-foot">
+        <p>分析调用既有 <b>compose / indicators / factors / regime / backtest</b>，页面不重复实现公式。</p>
+        <p>Web 服务不调用 run/ledger；分析链按既有数据层策略读取或刷新缓存；自选与持仓只改 <code>config.json</code>。</p>
+      </div>
+    </aside>
+
+    <main id="main">
+      <section class="view" data-view="overview">
+        <div class="view-head">
+          <div><h2>市场总览</h2><p class="sub">宽基指数、市场温度与数据质量，来自缓存的统一分析链。</p></div>
+          <button type="button" id="overview-refresh" class="btn btn-ghost">刷新</button>
+        </div>
+        <div id="overview-output" class="stack"><div class="empty">加载中…</div></div>
+      </section>
+
+      <section class="view" data-view="search" hidden>
+        <div class="view-head"><div><h2>股票搜索</h2><p class="sub">从自选、本地行情内置 ETF/股票名称中检索；也支持直接输入 6 位代码。</p></div></div>
+        <form id="search-form" class="toolbar">
+          <label>关键词 <input id="search-q" type="search" placeholder="例如 510300、茅台、沪深300" autocomplete="off" maxlength="80"></label>
+          <button class="btn btn-primary" type="submit">搜索</button>
+        </form>
+        <div id="search-results" class="stack"><div class="empty">输入代码或名称开始搜索。</div></div>
+      </section>
+
+      <section class="view" data-view="analysis" hidden>
+        <div class="view-head"><div><h2>个股分析</h2><p class="sub">结论、支持依据、风险、反证与数据质量；支持 ETF / 股票 / 指数。</p></div></div>
+        <form id="analysis-form" class="toolbar">
+          <label>标的 <input name="target" list="target-list" value="etf:510300" required></label>
+          <label>深度
+            <select name="depth">
+              <option value="quick">quick（缓存）</option>
+              <option value="standard">standard（联网）</option>
+              <option value="deep">deep（联网）</option>
+            </select>
+          </label>
+          <label>持有期（日） <input name="horizon" type="number" min="1" max="60" value="5"></label>
+          <button class="btn btn-primary" type="submit">分析</button>
+        </form>
+        <div id="analysis-output" class="stack"><div class="empty">输入标的开始分析。</div></div>
+      </section>
+
+      <section class="view" data-view="indicators" hidden>
+        <div class="view-head"><div><h2>技术指标图</h2><p class="sub">MA / RSI / MACD 由 core.indicators 计算后返回，前端只负责绘制。</p></div></div>
+        <form id="indicator-form" class="toolbar">
+          <label>标的 <input name="target" list="target-list" value="etf:510300" required></label>
+          <label>深度
+            <select name="depth">
+              <option value="quick">quick（缓存）</option>
+              <option value="standard">standard（联网）</option>
+              <option value="deep">deep（联网）</option>
+            </select>
+          </label>
+          <button class="btn btn-primary" type="submit">加载指标图</button>
+        </form>
+        <div id="indicator-output" class="stack"><div class="empty">选择标的查看技术图。</div></div>
+      </section>
+
+      <section class="view" data-view="factors" hidden>
+        <div class="view-head"><div><h2>多因子评分</h2><p class="sub">趋势 / 动量 / 成交量 / 资金 / 风险五维；缺失不补 0，权重仅在可用因子间均分。</p></div></div>
+        <form id="factor-form" class="toolbar">
+          <label>标的 <input name="target" list="target-list" value="etf:510300" required></label>
+          <label>深度
+            <select name="depth">
+              <option value="quick">quick（缓存）</option>
+              <option value="standard">standard（联网）</option>
+              <option value="deep">deep（联网）</option>
+            </select>
+          </label>
+          <button class="btn btn-primary" type="submit">查看评分</button>
+        </form>
+        <div id="factor-output" class="stack"><div class="empty">选择标的查看五维因子。</div></div>
+      </section>
+
+      <section class="view" data-view="regime" hidden>
+        <div class="view-head"><div><h2>市场环境</h2><p class="sub">基于 MA20/MA60、ADX14 与 HV20/ATR% 的可解释规则，不使用机器学习。</p></div></div>
+        <form id="regime-form" class="toolbar">
+          <label>标的 <input name="target" list="target-list" value="etf:510300" required></label>
+          <label>深度
+            <select name="depth">
+              <option value="quick">quick（缓存）</option>
+              <option value="standard">standard（联网）</option>
+              <option value="deep">deep（联网）</option>
+            </select>
+          </label>
+          <button class="btn btn-primary" type="submit">识别环境</button>
+        </form>
+        <div id="regime-output" class="stack"><div class="empty">选择标的查看市场状态。</div></div>
+      </section>
+
+      <section class="view" data-view="watchlist" hidden>
+        <div class="view-head"><div><h2>自选股</h2><p class="sub">读取/编辑 config.json 的 watchlist；不写行情数据库。</p></div></div>
+        <div id="watchlist-output" class="stack"><div class="empty">加载中…</div></div>
+        <form id="watch-form" class="toolbar toolbar-wrap">
+          <label>类型 <select name="typ"><option value="etf">ETF</option><option value="stock">股票</option></select></label>
+          <label>代码 <input name="code" inputmode="numeric" pattern="\d{6}" maxlength="6" placeholder="6 位代码" required></label>
+          <label>名称（可选） <input name="name" maxlength="40" placeholder="自动按本地缓存补全"></label>
+          <button class="btn btn-primary" type="submit">加入自选</button>
+        </form>
+      </section>
+
+      <section class="view" data-view="portfolio" hidden>
+        <div class="view-head"><div><h2>持仓分析</h2><p class="sub">沿用阶段 3 的 ETF 持仓配置；可编辑并逐只进入统一分析链。</p></div></div>
+        <div id="portfolio-output" class="stack"><div class="empty">加载中…</div></div>
+        <div class="toolbar">
+          <button type="button" id="portfolio-analyze" class="btn btn-primary">用统一分析链分析持仓</button>
+          <span class="sub">逐只 ETF 调用统一分析链（<code>core.compose.collect</code>），不经过 run/ledger。</span>
+        </div>
+        <form id="portfolio-form" class="toolbar toolbar-wrap">
+          <label>ETF 代码 <input name="code" inputmode="numeric" pattern="\d{6}" maxlength="6" placeholder="510300" required></label>
+          <label>成本价 <input name="cost" type="number" step="0.001" min="0.001" placeholder="3.800" required></label>
+          <label>持有股数 <input name="shares" type="number" step="1" min="1" placeholder="1000" required></label>
+          <label>名称（可选） <input name="name" maxlength="40" placeholder="自动补全"></label>
+          <button class="btn btn-primary" type="submit">添加/更新持仓</button>
+        </form>
+        <div id="portfolio-analysis" class="stack"></div>
+      </section>
+
+      <section class="view" data-view="backtest" hidden>
+        <div class="view-head"><div><h2>策略回测</h2><p class="sub">统一回测引擎；历史模拟不是未来收益保证。参数选择只在训练/验证区间进行。</p></div></div>
+        <form id="backtest-form" class="form-card">
+          <div class="grid grid-4">
+            <label>标的 <input name="target" list="target-list" value="etf:510300" required></label>
+            <label>策略
+              <select name="strategy">
+                <option value="ma_cross">均线交叉（MA）</option>
+                <option value="buy_hold">买入持有</option>
+              </select>
+            </label>
+            <label>fast <input name="fast" type="number" min="1" max="250" value="5"></label>
+            <label>slow <input name="slow" type="number" min="2" max="250" value="20"></label>
+            <label>K 线根数 n <input name="n" type="number" min="30" max="5000" value="500"></label>
+            <label>初始资金 <input name="initial_cash" type="number" min="100" step="100" value="100000"></label>
+            <label>滑点（bp） <input name="slippage_bps" type="number" min="0" max="500" step="1" value="5"></label>
+            <label>基准 <input name="benchmark" list="target-list" value="idx:sh000300"></label>
+            <label>验证方式
+              <select name="validation">
+                <option value="none">none</option>
+                <option value="time_series">time_series</option>
+                <option value="walk_forward">walk_forward</option>
+              </select>
+            </label>
+            <label class="check"><input name="optimize" type="checkbox"> walk-forward 选参（MA）</label>
+            <label class="check"><input name="save_report" type="checkbox"> 生成 docx 报告</label>
+            <label>起始日期 <input name="start" type="date"></label>
+            <label>结束日期 <input name="end" type="date"></label>
+          </div>
+          <details class="advanced">
+            <summary>高级验证参数</summary>
+            <div class="grid grid-4">
+              <label>train_ratio <input name="train_ratio" type="number" step="0.01" min="0.1" max="0.85" value="0.6"></label>
+              <label>val_ratio <input name="val_ratio" type="number" step="0.01" min="0" max="0.5" value="0.2"></label>
+              <label>train_size <input name="train_size" type="number" min="20" value="120"></label>
+              <label>test_size <input name="test_size" type="number" min="2" value="20"></label>
+              <label>validation_size <input name="validation_size" type="number" min="0" value="20"></label>
+              <label>step_size <input name="step_size" type="number" min="1" placeholder="默认=test_size"></label>
+              <label class="check"><input name="expanding" type="checkbox"> expanding 窗口</label>
+              <label>选参指标 <input name="metric" value="sharpe"></label>
+              <label>fast_grid <input name="fast_grid" placeholder="3,5,10"></label>
+              <label>slow_grid <input name="slow_grid" placeholder="20,40,60"></label>
+              <label>名称（ST 识别） <input name="name" maxlength="40" placeholder="可选"></label>
+            </div>
+          </details>
+          <div class="toolbar">
+            <button class="btn btn-primary" type="submit">运行回测</button>
+            <span class="sub">回测读取本地行情；walk_forward 需 n ≥ train_size + validation_size + test_size；如缓存不足请先在 CLI 刷新。</span>
+          </div>
+        </form>
+        <div id="backtest-output" class="stack"><div class="empty">配置参数后运行回测。</div></div>
+      </section>
+
+      <section class="view" data-view="reports" hidden>
+        <div class="view-head"><div><h2>历史报告</h2><p class="sub">reports/ 目录中的 docx / pdf / md 等文件；可预览与下载。</p></div><button type="button" id="reports-refresh" class="btn btn-ghost">刷新</button></div>
+        <div class="split">
+          <div id="reports-list" class="stack"><div class="empty">加载中…</div></div>
+          <div class="panel preview-panel">
+            <div class="panel-head"><h3 id="report-preview-title">报告预览</h3><span class="sub" id="report-preview-meta"></span></div>
+            <pre id="report-preview" class="preview">点击左侧“预览”。</pre>
+          </div>
+        </div>
+      </section>
+    </main>
+  </div>
+</div>
+
+<datalist id="target-list">
+  <option value="etf:510300">沪深300ETF</option>
+  <option value="etf:510500">中证500ETF</option>
+  <option value="stock:600519">贵州茅台</option>
+  <option value="stock:688981">中芯国际</option>
+  <option value="idx:sh000001">上证指数</option>
+  <option value="idx:sh000300">沪深300</option>
+  <option value="market">市场</option>
+  <option value="portfolio">持仓组合</option>
+</datalist>
+<div id="toast" class="toast" hidden></div>
+<script src="/static/app.js"></script>
+</body>
+</html>
