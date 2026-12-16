@@ -18,6 +18,42 @@ from . import charts
 UP_HEX = "D43F3F"
 DOWN_HEX = "2CA02C"
 GRAY = "666666"
+_CN_DIGITS = "零一二三四五六七八九"
+
+
+def _cn_number(n):
+    """章节序号：1..9999 转中文数字（H 标题用，避免固定表越界）。"""
+    if n <= 0:
+        return "零"
+    if n < 10:
+        return _CN_DIGITS[n]
+    if n < 20:
+        return "十" + (_CN_DIGITS[n % 10] if n % 10 else "")
+    if n < 100:
+        return _CN_DIGITS[n // 10] + "十" + (_CN_DIGITS[n % 10] if n % 10 else "")
+    if n < 1000:
+        head, rest = divmod(n, 100)
+        s = _CN_DIGITS[head] + "百"
+        if not rest:
+            return s
+        if rest < 10:
+            return s + "零" + _CN_DIGITS[rest]
+        if rest < 20:
+            return s + "一十" + (_CN_DIGITS[rest % 10] if rest % 10 else "")
+        return s + _cn_number(rest)
+    if n < 10000:
+        head, rest = divmod(n, 1000)
+        s = _CN_DIGITS[head] + "千"
+        if not rest:
+            return s
+        if rest < 100:
+            if rest < 10:
+                return s + "零" + _CN_DIGITS[rest]
+            if rest < 20:
+                return s + "零一十" + (_CN_DIGITS[rest % 10] if rest % 10 else "")
+            return s + "零" + _cn_number(rest)
+        return s + _cn_number(rest)
+    return str(n)
 
 
 def _set_font(run, size=10.5, bold=False, color=None):
@@ -131,12 +167,18 @@ def build_docx(facts, out_path, chart_dir):
        align=WD_ALIGN_PARAGRAPH.CENTER, space_after=10)
 
     j = facts.get("judge") or {}
+    conc = facts.get("conclusion") or {}
     stamp = facts.get("stamp") or {}
-    head_rows = [("结论", f"{j.get('lean', '-')}（评分 {j.get('score', '-')}）"),
-                 ("成立条件", "；".join((j.get("conditions") or ["无"])[:3])),
-                 ("反证风险", "；".join((j.get("refutes") or ["无"])[:3])),
-                 ("口径", f"截至 {stamp.get('asof') or m['ts']} · 基准 {stamp.get('basis') or '收盘'}"
-                          f" · {stamp.get('source') or '东财+腾讯'}")]
+    head_rows = [
+        ("结论", conc.get("judgement")
+         or f"{j.get('lean', '-')}（评分 {j.get('score', '-')}）"),
+        ("支持依据", "；".join((conc.get("support") or j.get("conditions") or ["无"])[:3])),
+        ("风险因素", "；".join((conc.get("risks") or ["无"])[:3])),
+        ("成立条件", "；".join((conc.get("conditions") or j.get("conditions") or ["无"])[:3])),
+        ("反证风险", "；".join((conc.get("refutes") or j.get("refutes") or ["无"])[:3])),
+        ("数据质量", "；".join((conc.get("data_quality") or ["无"])[:2])),
+        ("口径", f"截至 {stamp.get('asof') or m['ts']} · 基准 {stamp.get('basis') or '收盘'}"
+                 f" · {stamp.get('source') or '东财+腾讯'}")]
     head = doc.add_table(rows=len(head_rows), cols=2)
     head.style = "Table Grid"
     head.alignment = WD_TABLE_ALIGNMENT.CENTER
@@ -147,15 +189,16 @@ def build_docx(facts, out_path, chart_dir):
         _set_font(head.rows[i].cells[1].paragraphs[0].add_run(v), 10)
     head.rows[0].cells[0].width = Cm(2.2)
     head.rows[0].cells[1].width = Cm(14.8)
+    if conc.get("note"):
+        _p(doc, conc["note"], 8.5, color=GRAY, space_after=2)
     doc.add_paragraph()
 
     # ---- 章节编号（市场报告会多出指数/结构/外围三节）----
     sec_no = [0]
-    cn = ["零", "一", "二", "三", "四", "五", "六", "七", "八", "九"]
 
     def H(title):
         sec_no[0] += 1
-        _h(doc, f"{cn[sec_no[0]]}、{title}")
+        _h(doc, f"{_cn_number(sec_no[0])}、{title}")
 
     mkt = facts.get("market") or {}
     mkt_rows = mkt.get("idx_rows") or []
@@ -191,6 +234,44 @@ def build_docx(facts, out_path, chart_dir):
         for idx in (idx_map.values() if isinstance(idx_map, dict) else idx_map):
             _p(doc, f"{idx.get('name', '')} {_fmt(idx.get('price'))}  {_fmt(idx.get('pct'), 2, '%')}",
                9.5, color=GRAY, space_after=1)
+
+    # ---- 1.5 市场状态（第三阶段：可解释规则）----
+    rg = facts.get("regime") or {}
+    if rg.get("label") and rg.get("label") != "数据不足":
+        H("市场状态")
+        _p(doc, f"状态：{rg.get('label')}（判定对象：{rg.get('label_name') or m.get('name')}）"
+                f"｜规则：{rg.get('rule', '')}")
+        if rg.get("evidence"):
+            _p(doc, "；".join(rg["evidence"]), 9, color=GRAY)
+        _p(doc, "规则阈值：HV20 年化≥40% 或 ATR%≥5% → 高波动；ADX14≥20 且均线、DI 同向 "
+                "→ 上升/下降趋势；其余 → 震荡。不使用机器学习模型。", 8.5, color=GRAY)
+
+    # ---- 1.6 五维因子评分（第三阶段：等权 Z 分）----
+    fac = facts.get("factors") or {}
+    if fac.get("factors") and fac.get("score") is not None:
+        H("五维因子评分")
+        cov = fac.get("coverage") or {}
+        _p(doc, f"综合因子分 S={fac['score']:+.2f}（可用因子 {cov.get('available')}/"
+                f"{cov.get('total')}，窗口 {fac.get('z_window')} 日）")
+        frows = []
+        for key in ("trend", "momentum", "volume", "fund", "risk"):
+            x = fac["factors"].get(key) or {}
+            frows.append([x.get("name", key), _fmt(x.get("raw"), 2), _fmt(x.get("z"), 2),
+                          _fmt(x.get("weight"), 2), _fmt(x.get("contribution"), 2),
+                          x.get("period", ""), x.get("direction", "")])
+        _table(doc, ["因子", "原值", "Z", "权重", "贡献", "周期", "方向"], frows,
+               widths=[1.6, 1.8, 1.2, 1.3, 1.4, 4.0, 4.7])
+        _p(doc, fac.get("method", ""), 8.5, color=GRAY)
+        miss = cov.get("missing") or []
+        if miss:
+            _p(doc, "缺失因子（不补 0、不计分，权重在可用因子间均分）：" + "；".join(
+                f"{x.get('name')}（{x.get('reason')}）" for x in miss), 8.5, color=GRAY)
+        hc = fac.get("high_corr") or []
+        if hc:
+            _p(doc, "高相关因子对（|r|≥0.8，注意重复计分）：" + "；".join(
+                f"{c['a']}-{c['b']} r={c['r']}" for c in hc), 8.5, color=GRAY)
+        _p(doc, "权重：初期等权，未启用任何动态权重；资金因子受 fflow 10 日窗口限制，"
+                "Z 分样本较短，仅作参考。", 8.5, color=GRAY)
 
     # ---- 2 指数全景（大盘）----
     if is_market and mkt_rows:
@@ -436,7 +517,8 @@ def build_docx(facts, out_path, chart_dir):
     if h and h.get("similar"):
         H("历史相似形态统计")
         _p(doc, f"样本 {h['n']} 日 | 相似形态 {len(h['similar'])} 例 | "
-                f"上涨概率 {_fmt(h.get('win_rate'), 0, '%')} | 平均后市 {_fmt(h.get('fwd_avg'), 2, '%')} | "
+                f"上涨占比 {_fmt(h.get('win_rate'), 0, '%')}（历史统计） | "
+                f"平均后市 {_fmt(h.get('fwd_avg'), 2, '%')} | "
                 f"最差 {_fmt(h.get('worst'), 2, '%')} / 最好 {_fmt(h.get('best'), 2, '%')}")
         if h.get("pct5_dist"):
             d = h["pct5_dist"]
@@ -457,6 +539,36 @@ def build_docx(facts, out_path, chart_dir):
         _p(doc, f"总成本 {_fmt(pf.get('total_cost'), 0)} 元 | 总市值 {_fmt(pf.get('total_mv'), 0)} 元 | "
                 f"总盈亏 {_fmt(pf.get('pnl'), 0, ' 元')}（{_fmt(pf.get('pnl_pct'), 2, '%')}）", bold=True)
 
+    # ---- 数据质量与来源（阶段2：可追溯与降级显式化）----
+    dq = facts.get("data_quality") or {}
+    dq_rows = dq.get("reports") or []
+    if dq_rows:
+        H("数据质量与来源")
+        qrows = []
+        for rpt in dq_rows[:14]:
+            issues = rpt.get("issues") or []
+            first = ""
+            if issues:
+                it = issues[0]
+                first = it.get("detail", "") if isinstance(it, dict) else str(it)
+            qrows.append([rpt.get("scope", ""), rpt.get("target", ""),
+                          rpt.get("status", ""), rpt.get("source") or "-",
+                          "-" if rpt.get("score") is None else f"{rpt['score']:.0f}",
+                          rpt.get("grade") or "-", first or "-"])
+        _table(doc, ["范围", "对象", "状态", "来源", "评分", "等级", "首条问题"], qrows,
+               widths=[1.8, 4.6, 2.0, 2.2, 1.2, 1.2, 4.8])
+        grade_note = "评分口径：完整性 35 + 时效性 20 + 一致性 25 + 来源可靠性 20；" \
+                     "A≥85 优质 / B≥70 可用 / C≥55 低质量 / D<55 不可用。"
+        if dq.get("min_score") is not None:
+            grade_note += f" 本次最低分 {dq['min_score']}。"
+        grade_note += " 低质量或降级数据已显式记录在“错误/告警”与来源状态中，未静默进入分析。"
+        _p(doc, grade_note, 8.5, color=GRAY)
+        if dq.get("fetches"):
+            bad = "；".join(
+                f"{f.get('scope')}:{f.get('target')} {f.get('provider')} {f.get('status')}"
+                for f in dq["fetches"][:8])
+            _p(doc, "数据源异常/切换：" + bad, 8.5, color=GRAY)
+
     # ---- 口径脚注（v2.0：来源/截止/基准/折算）----
     stamp = facts.get("stamp") or {}
     notes = [f"数据来源：{stamp.get('source') or '东财+腾讯'}"
@@ -473,7 +585,8 @@ def build_docx(facts, out_path, chart_dir):
 
     # ---- 免责 ----
     _p(doc, "本报告由程序自动生成，数据来自公开行情接口，可能存在延迟或误差；"
-            "倾向/条件/反证仅为规则引擎参考，不构成投资建议。", 8.5, color=GRAY, space_after=0)
+            "倾向/条件/反证仅为规则引擎参考，不构成投资建议；评分是规则打分，"
+            "不是未来收益概率，未经统计校准不输出成功概率。", 8.5, color=GRAY, space_after=0)
 
     Path(out_path).parent.mkdir(parents=True, exist_ok=True)
     doc.save(str(out_path))
@@ -500,8 +613,8 @@ def build_screen_docx(rows, params, out_path):
             ["可交易板块", params['boards']],
             ["剔除", "ST/*ST；一手买入总成本超预算"],
             ["最低成交额（亿）", f"{params['min_amount']}"],
-            ["因子", "今日涨幅、5日、20日、RSI14、换手率、PE、总市值、主力净流入"],
-            ["排序", "综合动量 = 今日×0.2 + 5日×0.5 + 20日×0.3（缺项用今日涨幅补）"]],
+            ["展示指标（8项，不全部参与评分）", "今日涨幅、5日、20日、RSI14、换手率、PE、总市值、主力净流入"],
+            ["排序", "综合动量 = 今日×0.2 + 5日×0.5 + 20日×0.3（缺 5 日用今日兜底、缺 20 日按 0；8 因子打分未实现）"]],
            widths=[4.5, 11.5])
     _h(doc, "筛选结果", level=1)
     head = ["代码", "名称", "板", "现价", "今日%", "5日%", "20日%", "RSI", "PE",
@@ -514,7 +627,8 @@ def build_screen_docx(rows, params, out_path):
              "-" if m.get("rsi") is None else f"{m['rsi']:.0f}",
              "-" if m.get("pe") is None else f"{m['pe']:.0f}",
              f"{(m.get('mktcap') or 0):.0f}", f"{(m.get('amount') or 0):.1f}",
-             f"{(m.get('main_inflow') or 0):+.1f}", f"{m['buy_total']:.2f}",
+             "-" if m.get("main_inflow") is None else f"{m['main_inflow']:+.1f}",
+             f"{m['buy_total']:.2f}",
              m["lots"], f"{m['buy_cost']:.2f}", f"{m['rest']:.2f}"]
             for m in rows], widths=[1.9, 3.4, 1.3, 1.7, 1.7, 1.7, 1.7, 1.4, 1.7,
                                     1.8, 1.8, 1.9, 2.2, 1.7, 2.2, 1.8])
