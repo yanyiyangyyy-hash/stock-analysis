@@ -103,5 +103,66 @@
       "BK0710"
     ]
   },
-  "rule_weights": {}
+  "rule_weights": {},
+  "automation": {
+    "enabled": false,
+    "state_db": "data/automation.db",
+    "log_dir": "logs/automation",
+    "out_dir": "reports/automation",
+    "retries": 2,
+    "retry_backoff_seconds": 30,
+    "lock_ttl_seconds": 7200,
+    "backtest_timeout_seconds": 1800,
+    "notify": {
+      "enabled": true,
+      "mode": "dry_run",
+      "lookback_hours": 24
+    },
+    "tasks": {
+      "market_update": {
+        "enabled": false,
+        "at": "16:10",
+        "days": "mon-fri",
+        "trading_day_only": true,
+        "n": 120,
+        "index_codes": ["sh000001", "sh000300"],
+        "include_snapshot": false
+      },
+      "watchlist_analysis": {
+        "enabled": false,
+        "at": "16:30",
+        "days": "mon-fri",
+        "trading_day_only": true,
+        "depth": "quick",
+        "horizon": 5,
+        "budget": 30.0
+      },
+      "data_health": {
+        "enabled": false,
+        "interval_minutes": 60,
+        "check_freshness": true,
+        "notify_on_failure": true
+      },
+      "anomaly_alert": {
+        "enabled": false,
+        "at": "16:45",
+        "days": "mon-fri",
+        "trading_day_only": true,
+        "min_grade": "C",
+        "stale_days": 1,
+        "lookback_hours": 24
+      },
+      "report_generation": {
+        "enabled": false,
+        "at": "17:00",
+        "days": "mon-fri",
+        "trading_day_only": true
+      },
+      "backtest_dispatch": {
+        "enabled": false,
+        "interval_minutes": 30,
+        "limit": 1
+      }
+    }
+  }
 }
