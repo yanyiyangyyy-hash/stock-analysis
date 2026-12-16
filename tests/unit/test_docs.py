@@ -17,15 +17,15 @@ REQUIRED_DOCS = [
 ]
 
 README_SECTIONS = [
-    "项目功能",
-    "系统架构",
-    "环境要求",
-    "安装方法",
-    "使用方式",
-    "配置方式",
-    "数据来源",
-    "测试方法",
-    "风险提示",
+    "Features",
+    "Architecture",
+    "Requirements",
+    "Installation",
+    "Usage",
+    "Configuration",
+    "Data Sources",
+    "Testing",
+    "Risk Disclaimer",
 ]
 
 
