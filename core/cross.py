@@ -34,23 +34,14 @@ def _dxy():
 
 
 def _ust10y(tries=2):
-    """东财全球债券 100.UST10Y → {price, pct, name}；失败返回 None（显式降级）。"""
-    from .sources import KLINE_HOSTS
-    params = "?secid=100.UST10Y&fields=f43,f58,f169,f170&invt=2&fltt=2"
-    for i in range(tries):
-        try:
-            d = webutil.em_get_json(
-                webutil.UT_PUSH2, params=params,
-                host_pool=KLINE_HOSTS, tries=2)
-            if not d or d.get("data") is None:
-                raise RuntimeError("empty")
-            dd = d["data"]
-            if not dd.get("f43"):
-                raise RuntimeError(f"f43 空: {dd.get('f58')}")
-            return {"price": dd["f43"] / 100, "pct": dd.get("f169"),
-                    "name": dd.get("f58"), "source": "eastmoney"}
-        except Exception:
-            continue
+    """东财全球债券 100.UST10Y → {price, pct, name}；失败返回 None（显式降级）。
+
+    修复：旧实现把 UT token 误当 URL、把 params 传成字符串，永远失败。
+    """
+    from data.providers import gateway
+    res = gateway.us10y(tries=tries)
+    if res.ok and isinstance(res.data, dict):
+        return dict(res.data, source=res.provider)
     return None
 
 

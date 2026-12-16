@@ -18,7 +18,7 @@ import json
 import time
 from pathlib import Path
 
-from . import data, events, quality, sources, store
+from . import data, events, factors, quality, regime, sources, store
 from .analysis import (board_rs, history_stats, market_temperature, temperature_label,
                        temperature_score)
 from .indicators import summarize
@@ -36,21 +36,38 @@ MARKET_IDX = [("sh000001", "上证指数"), ("sz399001", "深证成指"),
 def resolve_target(spec):
     """'etf:159801'/'stock:600584'/'idx:sh000001'/'market'/'portfolio'/'compare:etf:159801'
     /'sector:网络安全'/'theme:量子科技'"""
+    if not isinstance(spec, str) or not spec.strip():
+        raise ValueError("目标不能为空；示例：etf:510300 / stock:600584 / market / sector:网络安全")
     parts = spec.split(":")
-    kind = parts[0]
+    kind = parts[0].strip().lower()
+    if kind in ("market", "portfolio"):
+        if len(parts) != 1:
+            raise ValueError(f"目标 {spec!r} 不接受附加参数")
     if kind == "market":
         return {"typ": "market", "code": "", "name": "大盘"}
     if kind == "portfolio":
         return {"typ": "portfolio", "code": "", "name": "持仓组合"}
     if kind == "compare":
-        typ, code = parts[1], parts[2]
+        if len(parts) != 3 or not parts[1].strip() or not parts[2].strip():
+            raise ValueError(f"compare 目标格式应为 compare:<种类>:<代码>，收到 {spec!r}")
+        typ = parts[1].strip().lower()
+        code = parts[2].strip()
+        if typ not in ("etf", "stock", "idx"):
+            raise ValueError(f"compare 仅支持 etf / stock / idx，收到 {typ!r}")
         name = _find_name(typ, code) or code
         return {"typ": "compare", "sub": typ, "code": code, "name": f"{name}同类对比"}
     if kind in ("sector", "theme"):
         name = parts[1].strip() if len(parts) > 1 else ""
+        if not name or len(parts) != 2:
+            raise ValueError(f"{kind} 目标需要名称，例如 {kind}:网络安全")
         return {"typ": kind, "code": name,
                 "name": f"{'主题' if kind == 'theme' else '板块'}·{name}"}
-    typ, code = parts[0], parts[1]
+    if len(parts) != 2 or not parts[1].strip():
+        raise ValueError(f"目标格式应为 <种类>:<代码>，收到 {spec!r}")
+    typ, code = kind, parts[1].strip()
+    if typ not in ("etf", "stock", "idx"):
+        raise ValueError(f"未知目标类型 {typ!r}；支持 etf / stock / idx / market / portfolio / "
+                         "sector / theme / compare")
     name = _find_name(typ, code) or code
     return {"typ": typ, "code": code, "name": name}
 
@@ -111,6 +128,11 @@ def collect(target, depth="standard", horizon=None, news_fetch=None):
         rows = _market_idx_rows(conn, live, depth)
         facts["market"]["idx_rows"] = rows
         facts["market"]["zt_stats"] = _zt_stats(zt)
+        for r in rows:
+            km = r.get("kline_meta") or {}
+            if km.get("status") in ("failed", "empty", "format_error"):
+                facts["errors"].append(
+                    f"指数K线 {r['code']} 降级：{km.get('note') or km.get('status')}")
         # 快照成交额是盘中值 → 按已交易时段折算为全天口径，并据此重算情绪分
         if live and len(rows) >= 2:
             live_amt = sum((rows[i]["quote"].get("amount") or 0) for i in (0, 1))
@@ -129,13 +151,24 @@ def collect(target, depth="standard", horizon=None, news_fetch=None):
                 return data.update_quote(wconn, typ, code)
             finally:
                 wconn.close()
+        def _do_kline():
+            wconn = store.connect()
+            try:
+                return data.fetch_kline(wconn, typ, code,
+                                        120 if depth == "deep" else 60)
+            finally:
+                wconn.close()
         with _cf.ThreadPoolExecutor(max_workers=3) as ex:
-            f_kl = ex.submit(data.fetch_kline, conn, typ, code,
-                             120 if depth == "deep" else 60)
+            f_kl = ex.submit(_do_kline)
             f_q = ex.submit(_do_quote) if live else None
             f_ff = ex.submit(sources.fetch_fflow, typ, code, 10) if live else None
             kline = f_kl.result()
-            q = f_q.result() if f_q else {}
+            q = {}
+            if f_q:
+                try:
+                    q = f_q.result()
+                except Exception as e:  # noqa: BLE001
+                    facts["errors"].append(f"目标盘口降级: {e}")
             fflow = []
             if f_ff:
                 try:
@@ -145,8 +178,13 @@ def collect(target, depth="standard", horizon=None, news_fetch=None):
         if q.get("name") and facts["meta"].get("name") in (code, ""):
             facts["meta"]["name"] = q["name"]
             facts["meta"]["title"] = f"{q['name']}（{code}）"
+        kmeta = data.kline_meta(typ, code)
+        if kmeta.get("status") in ("failed", "empty", "format_error"):
+            facts["errors"].append(
+                f"目标K线 {typ}:{code} 降级：{kmeta.get('note') or kmeta.get('status')}")
         facts["target"] = {
             "kline": kline,
+            "kline_meta": kmeta,
             "quote": q,
             "indicators": summarize(kline),
             "fflow": fflow,
@@ -156,6 +194,37 @@ def collect(target, depth="standard", horizon=None, news_fetch=None):
         facts["sector"] = _sector_view(conn, target, live, depth, facts)
     else:
         facts["target"] = {}
+
+    # 2.5) 第三阶段：五维因子 + 市场状态（基于同一 K 线，可解释规则）
+    fk, ff_for_factor, flabel = [], [], ""
+    if target["typ"] == "market":
+        sh_row = next((r for r in (facts["market"].get("idx_rows") or [])
+                       if r["code"] == "sh000001"), None)
+        if sh_row:
+            fk, ff_for_factor, flabel = (sh_row.get("kline") or [],
+                                         sh_row.get("fflow") or [], "上证指数")
+    elif target["typ"] in ("etf", "stock", "idx"):
+        t_ = facts.get("target") or {}
+        fk, ff_for_factor = t_.get("kline") or [], t_.get("fflow") or []
+        flabel = facts["meta"].get("name") or target["code"]
+    elif target["typ"] in ("sector", "theme"):
+        s_ = facts.get("sector") or {}
+        fk, ff_for_factor = s_.get("kline") or [], s_.get("fflow") or []
+        flabel = s_.get("name") or target["name"]
+    if fk:
+        try:
+            facts["factors"] = factors.compute(fk, ff_for_factor, label=flabel)
+        except Exception as e:  # noqa: BLE001
+            facts["factors"] = None
+            facts["errors"].append(f"五维因子计算失败: {e}")
+        try:
+            facts["regime"] = regime.detect(fk, label=flabel)
+        except Exception as e:  # noqa: BLE001
+            facts["regime"] = None
+            facts["errors"].append(f"市场状态识别失败: {e}")
+    else:
+        facts["factors"] = None
+        facts["regime"] = None
 
     # 3) 主题板块 RS
     facts["theme"] = {"rows": _theme_rs(conn, live)}
@@ -224,7 +293,129 @@ def collect(target, depth="standard", horizon=None, news_fetch=None):
         facts["judge"] = judge_sector(facts)
     else:
         facts["judge"] = judge(facts)
+
+    # 9) 数据质量汇总：本次运行内的低质量/降级/来源切换都显式进入 facts 与 errors
+    try:
+        from data import repository as _repository
+        dq = _repository.quality_summary(conn, facts["meta"]["ts"])
+        facts["data_quality"] = dq
+        for w in dq.get("warnings") or []:
+            if w not in facts["errors"]:
+                facts["errors"].append(w)
+        groups = {}
+        for f in dq.get("fetches") or []:
+            groups.setdefault((f["scope"], f["target"]), []).append(f)
+        for (scope, target), fs in groups.items():
+            fallback = [f for f in fs if f["status"] == "ok_fallback"]
+            bad = [f for f in fs if f["status"] in ("failed", "empty", "format", "format_error")]
+            if fallback:
+                b = "、".join(f"{f['provider']}:{f['status']}" for f in bad) or "主源"
+                msg = f"数据源降级: {scope} {target} {b} → {fallback[-1]['provider']} ({fallback[-1]['status']})"
+            else:
+                b = "、".join(f"{f['provider']}:{f['status']}" for f in bad)
+                msg = f"数据获取失败: {scope} {target} {b or '无可用源'}"
+            if msg not in facts["errors"]:
+                facts["errors"].append(msg)
+    except Exception as e:  # noqa: BLE001
+        facts["data_quality"] = {"reports": [], "warnings": [], "fetches": [],
+                                 "min_score": None, "n_reports": 0}
+        facts["errors"].append(f"数据质量汇总失败: {e}")
+    _enrich_conclusion(facts)
     return facts
+
+
+def _grade_text(score):
+    if score is None:
+        return "—"
+    if score >= 85:
+        return "A·优质"
+    if score >= 70:
+        return "B·可用"
+    if score >= 55:
+        return "C·低质量"
+    return "D·不可用"
+
+
+def _enrich_conclusion(facts):
+    """第三阶段：为 judge 补齐支持依据/风险因素/成立条件/数据质量提示等结论要素。"""
+    j = facts.get("judge")
+    if not j:
+        return
+    typ = facts["meta"].get("typ")
+    if typ == "market":
+        row = next((r for r in (facts["market"].get("idx_rows") or [])
+                    if r["code"] == "sh000001"), None)
+        ind = (row or {}).get("indicators") or {}
+    else:
+        ind = (facts.get("target") or {}).get("indicators") or {}
+        if not ind:
+            ind = (facts.get("sector") or {}).get("indicators") or {}
+    rg = facts.get("regime") or {}
+    risks = []
+    if rg.get("label") == "高波动市场":
+        risks.append(f"市场处于高波动状态（{rg.get('rule', '')}）")
+    if ind.get("atr_pct") is not None and ind["atr_pct"] >= 3.5:
+        risks.append(f"波动风险：ATR14/收盘 {ind['atr_pct']:.1f}%")
+    if ind.get("mdd60") is not None and ind["mdd60"] <= -15:
+        risks.append(f"回撤风险：近60日最大回撤 {ind['mdd60']:.1f}%")
+    if ind.get("rsi14") is not None and ind["rsi14"] >= 70:
+        risks.append(f"短线过热：RSI14 {ind['rsi14']:.0f}（>70）")
+    prem = (facts.get("target") or {}).get("premium")
+    if prem is not None and prem > 1.0:
+        risks.append(f"溢价风险：ETF 溢价 {prem:+.2f}%")
+    h = facts.get("history") or {}
+    if h.get("worst") is not None and h["worst"] <= -10:
+        risks.append(f"历史相似形态最差后市 {h['worst']:.1f}%"
+                     f"（样本 {len(h.get('similar') or [])} 例）")
+    dq = facts.get("data_quality") or {}
+    dq_note = []
+    if dq.get("n_reports"):
+        dq_note.append(f"本次质量报告 {dq['n_reports']} 份，最低分 {dq.get('min_score')}"
+                       f"（{_grade_text(dq.get('min_score'))}）")
+    else:
+        dq_note.append("本次未记录质量报告")
+    for w in (dq.get("warnings") or [])[:2]:
+        dq_note.append(str(w))
+    if dq.get("fetches"):
+        dq_note.append(f"降级/失败记录 {len(dq['fetches'])} 条（详见数据质量与来源节）")
+    if not risks:
+        risks.append("未识别到额外风险因素（不代表无风险）")
+    if dq.get("warnings") or (dq.get("min_score") is not None and dq["min_score"] < 70):
+        risks.append("数据质量提示见“数据质量与来源”节")
+
+    lean, score = j.get("lean"), j.get("score")
+    thr = 3 if typ == "market" else 2
+    conds = []
+    if lean == "数据不足":
+        conds.append("等待关键行情/资金数据恢复后再评估")
+    else:
+        if lean == "偏多":
+            conds.append(f"规则评分维持 ≥{thr}（当前 {score}）")
+        elif lean == "偏空":
+            conds.append(f"规则评分维持 ≤-{thr}（当前 {score}）")
+        else:
+            conds.append(f"评分重新突破 ±{thr} 区间（当前 {score}）")
+        ma20, ma60 = ind.get("ma20"), ind.get("ma60")
+        if ma20 is not None and ma60 is not None:
+            if lean == "偏多":
+                conds.append(f"收盘不跌破 MA20（{ma20:.2f}）且 MA20 不低于 MA60（{ma60:.2f}）")
+            elif lean == "偏空":
+                conds.append(f"收盘不升破 MA20（{ma20:.2f}）且 MA20 不高于 MA60（{ma60:.2f}）")
+            else:
+                conds.append(f"需收盘突破 MA20（{ma20:.2f}）并得到量能确认")
+        conds.append("关键行情与资金流数据未出现降级或缺失")
+    j["basis"] = list(j.get("conditions") or [])
+    j["risks"] = risks[:5]
+    j["valid_conditions"] = conds
+    j["data_quality_note"] = dq_note
+    j["note"] = ("评分为规则打分，不是未来收益概率；未经统计校准，不输出成功概率。"
+                 "历史统计中的“上涨占比”仅为样本频率，样本量有限。")
+    facts["conclusion"] = {
+        "judgement": f"{lean}（评分 {score}）",
+        "support": j["basis"], "risks": j["risks"], "conditions": conds,
+        "refutes": list(j.get("refutes") or []), "data_quality": dq_note,
+        "note": j["note"],
+    }
 
 
 def _market_idx_rows(conn, live, depth):
@@ -247,7 +438,8 @@ def _market_idx_rows(conn, live, depth):
                 except Exception:  # noqa: BLE001
                     ff = []
             return {"code": code, "name": q.get("name") or name, "kline": kl,
-                    "quote": q, "indicators": summarize(kl), "fflow": ff}
+                    "quote": q, "indicators": summarize(kl), "fflow": ff,
+                    "kline_meta": data.kline_meta("idx", code)}
         finally:
             wconn.close()
     if live:
@@ -299,8 +491,12 @@ def _member_zt(members):
         "n": n, "up": ups, "down": downs,
         "limit_up": lu + lu20, "limit_down": ld + ld20,
         "up_ratio": ups / n * 100,
-        "amount": sum(m.get("amount") or 0 for m in members),
-        "main_inflow": sum(m.get("main_inflow") or 0 for m in members),
+        "amount": (sum(v for v in (m.get("amount") for m in members)
+                        if v is not None)
+                   if any(m.get("amount") is not None for m in members) else None),
+        "main_inflow": (sum(v for v in (m.get("main_inflow") for m in members)
+                            if v is not None)
+                        if any(m.get("main_inflow") is not None for m in members) else None),
     }
 
 
@@ -318,6 +514,9 @@ def _sector_view(conn, target, live, depth, facts):
     except Exception as e:  # noqa: BLE001
         facts["errors"].append(f"板块K线 {code}: {e}")
         kl = []
+    km = data.kline_meta("board", code)
+    if km.get("status") in ("failed", "empty", "format_error"):
+        facts["errors"].append(f"板块K线 {code} 降级：{km.get('note') or km.get('status')}")
     q, ff, lst, members = {}, [], [], []
     if live:
         try:
@@ -488,7 +687,7 @@ def judge(facts):
     if rsi is not None:
         if rsi < 30:
             score += 1
-            cond.append(f"RSI14={rsi:.0f} 超卖，反弹概率大")
+            cond.append(f"RSI14={rsi:.0f} 超卖（技术性反弹条件，非概率结论）")
         elif rsi > 70:
             score -= 1
             refute.append(f"RSI14={rsi:.0f} 超买，追高风险")
@@ -527,14 +726,14 @@ def judge(facts):
             refute.append(f"近5日主力净流出 {s5:+.2f} 亿")
     # 相似历史
     h = facts.get("history")
-    if h and h.get("similar") is not None:
+    if h and h.get("win_rate") is not None:
         if h["win_rate"] >= 60:
             score += 1
-            cond.append(f"历史相似形态 {len(h['similar'])} 例，上涨概率 {h['win_rate']:.0f}%，"
+            cond.append(f"历史相似形态 {len(h['similar'])} 例，上涨占比 {h['win_rate']:.0f}%（历史统计），"
                         f"平均后市 {h.get('fwd_avg', 0):+.1f}%")
         elif h["win_rate"] <= 40:
             score -= 1
-            refute.append(f"历史相似形态上涨概率仅 {h['win_rate']:.0f}%")
+            refute.append(f"历史相似形态上涨占比仅 {h['win_rate']:.0f}%")
 
     lean = "偏多" if score >= 2 else ("偏空" if score <= -2 else "中性")
     return {"lean": lean, "score": score, "conditions": cond, "refutes": refute}
@@ -601,20 +800,23 @@ def judge_market(facts):
         elif ld >= 20:
             score -= 1
             refute.append(f"跌停 {ld} 家，亏钱效应扩散")
-        amt = m.get("total_amount") or 0
-        if amt >= 18000:
-            score += 1
-            cond.append(f"两市成交 {amt:.0f} 亿，量能充裕")
-        elif amt <= 12000:
-            score -= 1
-            refute.append(f"两市成交 {amt:.0f} 亿，缩量")
-        mi = m.get("main_inflow") or 0
-        if mi > 0:
-            score += 1
-            cond.append(f"全市场主力净流入 {mi:+.0f} 亿")
-        else:
-            score -= 1
-            refute.append(f"全市场主力净流出 {mi:+.0f} 亿")
+        amt = m.get("total_amount")
+        if amt is not None:
+            if amt >= 18000:
+                score += 1
+                cond.append(f"两市成交 {amt:.0f} 亿，量能充裕")
+            elif amt <= 12000:
+                score -= 1
+                refute.append(f"两市成交 {amt:.0f} 亿，缩量")
+        mi = m.get("main_inflow")
+        if mi is not None:
+            if mi > 0:
+                score += 1
+                cond.append(f"全市场主力净流入 {mi:+.0f} 亿")
+            elif mi < 0:
+                score -= 1
+                refute.append(f"全市场主力净流出 {mi:+.0f} 亿")
+            # mi == 0 或缺失：不判断方向（缺失不当作净流出 0 亿）
         ts = m.get("score")
         if ts is not None:
             if ts >= 75:
@@ -649,10 +851,10 @@ def judge_market(facts):
     if h.get("win_rate") is not None:
         if h["win_rate"] >= 60:
             score += 1
-            cond.append(f"上证相似形态 {len(h['similar'])} 例，5 日上涨概率 {h['win_rate']:.0f}%")
+            cond.append(f"上证相似形态 {len(h['similar'])} 例，5 日上涨占比 {h['win_rate']:.0f}%（历史统计）")
         elif h["win_rate"] <= 40:
             score -= 1
-            refute.append(f"上证相似形态 5 日上涨概率仅 {h['win_rate']:.0f}%")
+            refute.append(f"上证相似形态 5 日上涨占比仅 {h['win_rate']:.0f}%")
 
     score = max(-6, min(6, score))
     lean = "偏多" if score >= 3 else ("偏空" if score <= -3 else "中性")
@@ -748,10 +950,10 @@ def judge_sector(facts):
     if h.get("win_rate") is not None:
         if h["win_rate"] >= 60:
             score += hit("history", "cond",
-                         f"板块相似形态 {len(h.get('similar') or [])} 例，5 日上涨概率 {h['win_rate']:.0f}%", 1)
+                         f"板块相似形态 {len(h.get('similar') or [])} 例，5 日上涨占比 {h['win_rate']:.0f}%（历史统计）", 1)
         elif h["win_rate"] <= 40:
             score += hit("history", "refute",
-                         f"板块相似形态 5 日上涨概率仅 {h['win_rate']:.0f}%", -1)
+                         f"板块相似形态 5 日上涨占比仅 {h['win_rate']:.0f}%", -1)
 
     score = max(-6, min(6, score))
     lean = "偏多" if score >= 2 else ("偏空" if score <= -2 else "中性")

@@ -28,12 +28,14 @@ def market_temperature(conn, zt=None):
     ups = [p for p in pcts if p > 0.02]
     downs = [p for p in pcts if p < -0.02]
     flats = len(pcts) - len(ups) - len(downs)
-    total_amount = sum(r[1] for r in rows if r[1]) or 0
+    amt_vals = [r[1] for r in rows if r[1] is not None]
+    total_amount = sum(amt_vals) if amt_vals else None
     limit_up = sum(1 for p in pcts if 9.6 <= p <= 10.6)
     limit_up20 = sum(1 for p in pcts if 19.6 <= p <= 20.6)
     limit_down = sum(1 for p in pcts if -10.6 <= p <= -9.6)
     limit_down20 = sum(1 for p in pcts if -20.6 <= p <= -19.6)
-    main_in = sum(r[2] for r in rows if r[2]) or 0
+    mi_vals = [r[2] for r in rows if r[2] is not None]
+    main_in = sum(mi_vals) if mi_vals else None
     buckets = {}
     for p in pcts:
         b = min(int(p // 2) if p >= 0 else int(p // 2 - (1 if p % 2 else 0)), 5)
@@ -59,6 +61,9 @@ def market_temperature(conn, zt=None):
         "limit_up_main": limit_up, "limit_up20": limit_up20,
         "limit_down_main": limit_down, "limit_down20": limit_down20,
         "total_amount": total_amount, "main_inflow": main_in,
+        "missing": {"pct": len(rows) - len(pcts),
+                    "amount": len(rows) - len(amt_vals),
+                    "main_inflow": len(rows) - len(mi_vals)},
         "buckets": buckets, "score": round(score, 1),
         "max_lbc": max_lbc, "zb_rate": zb_rate,
     }
